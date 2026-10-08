@@ -97,9 +97,9 @@ def EntryPoint(argv):
             li = xbmcgui.ListItem(label='getPage fallback', path='')
             xbmcplugin.addDirectoryItem(handle=handle, url='', listitem=li, isFolder=False)
             xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False, updateListing=False)
-            xbmc.log(f'[Amazon getPage] endOfDirectory called successfully', xbmc.LOGINFO)
+            xbmc.log('[Amazon getPage] endOfDirectory called successfully', xbmc.LOGINFO)
         except Exception as e:
-            xbmc.log(f'[Amazon getPage] error: {e}', xbmc.LOGERROR)
+            xbmc.log('[Amazon getPage] error: ' + str(e), xbmc.LOGERROR)
     else:
         _g.pv.Route(mode, args)
 

@@ -62,7 +62,9 @@ class ProxyHTTPD(BaseHTTPRequestHandler):
         Log(f'[PS] Requested {method} path {path}', Log.DEBUG)
 
         # Retrieve headers and data
-        headers = {k: self.headers[k] for k in self.headers if k not in ['host', 'content-length']}
+        # FIX 2026-09-18 host-case: filtrar tambien sin distinguir mayusculas.
+        # Kodi/ISA puede mandar 'Host'/'HOST' y colarse hacia el CDN -> HTTP 400.
+        headers = {k: self.headers[k] for k in self.headers if k.lower() not in ['host', 'content-length']}
         data_length = self.headers.get('content-length')
         data = {k: v for k, v in parse_qsl(self.rfile.read(int(data_length)))} if data_length else None
         return path, headers, data
@@ -93,7 +95,21 @@ class ProxyHTTPD(BaseHTTPRequestHandler):
             headers.update(cookie)
             cookie = None
 
-        if 'Host' in headers: del headers['Host']  # Forcibly strip the host (py3 compliance)
+        for _hk in [k for k in headers if k.lower() == 'host']:  # FIX 2026-09-18 host-case
+            del headers[_hk]
+        # FIX 2026-09-18 no-auth-cdn: el token de la cuenta (cabecera Authorization)
+        # solo lo aceptan las APIs de Amazon. Los CDN de video devuelven HTTP 400
+        # 'InvalidArgument: Unsupported Authorization Type' si lo reciben (sus URLs
+        # ya van firmadas). El add-on, yendo directo, NO manda ese token al CDN.
+        if any(_k.lower() == 'authorization' for _k in headers):
+            _hm = re.search('://([^/]+)', endpoint)
+            _host = (_hm.group(1) if _hm else '').split(':')[0].lower()
+            _is_api = ('primevideo.com' in _host) or bool(re.search(r'(^|\.)amazon\.[a-z]{2,3}(\.[a-z]{2,3})?$', _host))
+            if not _is_api:
+                _n = len([_k for _k in headers if _k.lower() == 'authorization'])
+                for _ak in [_k for _k in headers if _k.lower() == 'authorization']:
+                    del headers[_ak]
+                Log('[PS-DIAG] no-auth-cdn: Authorization quitada para ' + _host + ' (n=' + str(_n) + ')')
         Log(f'[PS] Forwarding the {method.upper()} request towards {endpoint}', Log.DEBUG)
         r = session.request(method, endpoint, data=data, headers=headers, cookies=cookie, stream=stream, verify=self.server._s.ssl_verif)
         return r.status_code, r.headers, r if stream else r.content.decode('utf-8')
@@ -174,9 +190,12 @@ class ProxyHTTPD(BaseHTTPRequestHandler):
         """Terminate the transfer"""
 
         Log('[PS] Chunked transfer: last chunks', Log.DEBUG)
-        gzstream[0].flush()
-        self._SendChunk(gzstream)
-        gzstream[0].close()
+        # FIX 2026-09-18: GzipFile.flush() solo emite un Z_SYNC_FLUSH; el bloque final
+        # deflate y el trailer gzip (CRC32 + ISIZE) se escriben en close(). Como antes
+        # se cerraba DESPUES de enviar, esos ultimos bytes nunca llegaban al cliente y
+        # el manifiesto quedaba como gzip truncado (Kodi/ISA no podian descomprimirlo).
+        gzstream[0].close()        # finaliza deflate + escribe el trailer EN el buffer
+        self._SendChunk(gzstream)  # ahora si se envia el ultimo bloque + trailer
         gzstream[1].close()
 
         self.wfile.write(b'0\r\n\r\n')
@@ -200,6 +219,15 @@ class ProxyHTTPD(BaseHTTPRequestHandler):
 
         path, headers, data = self._ParseBaseRequest('GET')
         if None is path: return
+        try:
+            _d = {}
+            for _k in self.headers:
+                _v = self.headers[_k]
+                _d[_k] = ('<%d chars>' % len(_v)) if _k.lower() in ('cookie', 'authorization') else _v[:90]
+            Log('[PS-DIAG] GET headers: ' + str(_d))
+            Log('[PS-DIAG] linea=' + repr(getattr(self, 'raw_requestline', b'')) + ' ver=' + str(getattr(self, 'request_version', '?')))
+        except Exception:
+            pass
 
         if ('mpd' == path[0]) and (2 == len(path)):
             self._AlterMPD(unquote(path[1]), headers, data)
@@ -293,6 +321,16 @@ class ProxyHTTPD(BaseHTTPRequestHandler):
         import re
         from urllib.parse import urlparse
 
+        # FIX 2026-09-18 fwd-safe: reenviar SOLO cabeceras probadas como buenas.
+        # Reenviar al CDN todas las que manda el reproductor provocaba HTTP 400.
+        # (Tambien se cae 'Accept-Encoding' del cliente: asi 'requests' descomprime
+        #  el gzip por su cuenta y el manifiesto no se corrompe.)
+        _keep = ('accept', 'accept-charset', 'accept-language', 'range', 'if-range',
+                 'user-agent', 'x-requested-with', 'x-gasc-enabled')
+        _dropped = sorted([k for k in headers if k.lower() not in _keep])
+        headers = {k: v for k, v in headers.items() if k.lower() in _keep}
+        Log('[PS-DIAG] fwd-safe: se descartan ' + str(_dropped))
+
         # Extrapolate the base CDN url to avoid proxying data we don't need to
         url_parts = urlparse(endpoint)
         baseurl = url_parts.scheme + '://' + url_parts.netloc + re.sub(r'[^/]+$', '', url_parts.path)
@@ -306,12 +344,14 @@ class ProxyHTTPD(BaseHTTPRequestHandler):
 
         # Start the chunked reception
         status_code, headers, r = self._ForwardRequest('get', endpoint, headers, data, True)
+        Log('[PS-DIAG] upstream status=' + str(status_code))
 
         with self._PrepareChunkedResponse(status_code, headers) as gzstream:
             Log(f'[PS] Loading MPD and rebasing as {baseurl}', Log.DEBUG)
             if r.encoding is None:
                 r.encoding = 'utf-8'
             buffer = r.content.decode(r.encoding)
+            Log('[PS-DIAG] upstream body[:300]=' + repr(buffer[:300]))
             bPeriod = False
             pos = True
             while pos is not None:
@@ -344,8 +384,25 @@ class ProxyHTTPD(BaseHTTPRequestHandler):
                         chosen_found += 1
                     langCount[lang] = 0
                 langCount[lang] += 1
+            # PATCH 2026-09-18 (cascada de idiomas): si el idioma preferido no aparece en
+            # el manifiesto, se prueba la cadena de reserva antes de rendirse y dejarlo todo.
+            # Asi un titulo sin castellano no se queda con la pista por defecto (ingles).
+            if chosen_found == 0 and chosen_langs != 'all':
+                for _fb in ['ca', 'en']:
+                    if _fb in langCount:
+                        chosen_langs = [_fb]
+                        chosen_found = 1
+                        break
             if chosen_found == 0:
                 chosen_langs = 'all'
+            # Preferencia por Espanol de Espana (es-ES): las otras variantes de espanol
+            # (es-419, es-MX...) solo se descartan si REALMENTE hay una pista es-ES.
+            prefer_es_es = False
+            if chosen_langs == ['es']:
+                for _l in languages:
+                    if self.split_lang(_l) == 'es' and _l.replace('_', '-').lower() == 'es-es':
+                        prefer_es_es = True
+                        break
             # Send corrected AdaptationSets, one at a time through chunked transfer
             Log('[PS] Altering <AdaptationSet>s', Log.DEBUG)
             while True:
@@ -365,8 +422,9 @@ class ProxyHTTPD(BaseHTTPRequestHandler):
                     skip_track = False
                     if not self.server._s.audio_description and trackId[1] == 'descriptive': skip_track = True
                     if not self.server._s.audio_boost and 'boosted' in trackId[1]: skip_track = True
-                    if chosen_langs == ['es'] and trackId[0].lower() != 'es-es': skip_track = True
-                    if not skip_track and (lang in chosen_langs or chosen_langs == 'all'):
+                    if prefer_es_es and self.split_lang(trackId[0]) == 'es' and trackId[0].replace('_', '-').lower() != 'es-es':
+                        skip_track = True
+                    if not skip_track and ((lang is not None and self.split_lang(lang) in chosen_langs) or chosen_langs == 'all'):
                         imp = ' impaired="true"' if 'descriptive' == trackId[1] else ''
                         newLocale = self._AdjustLocale(trackId[0], langCount[self.split_lang(trackId[0])])
                         setTag = setTag.replace(f'lang="{lang}"', f'lang="{newLocale}"{imp}')

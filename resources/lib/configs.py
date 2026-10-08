@@ -32,6 +32,17 @@ def writeConfig(cfile, value):
             if value == '':
                 xbmcvfs.delete(cfgfile)
             else:
+                # PARCHE LOCAL (2026-09-12) - truncado garantizado.
+                # xbmcvfs.File(ruta, 'w') NO siempre trunca: al escribir un JSON
+                # mas CORTO que el anterior quedaban bytes sueltos al final del
+                # fichero ("Extra data: line 30 column 3"), el JSON pasaba a ser
+                # invalido y el add-on ya no arrancaba (users.py loadUsers ->
+                # json.decoder.JSONDecodeError). Borrar antes de escribir
+                # garantiza que no sobre nada del contenido viejo.
+                try:
+                    xbmcvfs.delete(cfgfile)
+                except Exception:                   # noqa: BLE001
+                    pass
                 f = xbmcvfs.File(cfgfile, 'w')
                 f.write(value.__str__())
                 f.close()
