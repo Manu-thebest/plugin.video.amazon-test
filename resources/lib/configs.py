@@ -32,17 +32,6 @@ def writeConfig(cfile, value):
             if value == '':
                 xbmcvfs.delete(cfgfile)
             else:
-                # PARCHE LOCAL (2026-09-12) - truncado garantizado.
-                # xbmcvfs.File(ruta, 'w') NO siempre trunca: al escribir un JSON
-                # mas CORTO que el anterior quedaban bytes sueltos al final del
-                # fichero ("Extra data: line 30 column 3"), el JSON pasaba a ser
-                # invalido y el add-on ya no arrancaba (users.py loadUsers ->
-                # json.decoder.JSONDecodeError). Borrar antes de escribir
-                # garantiza que no sobre nada del contenido viejo.
-                try:
-                    xbmcvfs.delete(cfgfile)
-                except Exception:                   # noqa: BLE001
-                    pass
                 f = xbmcvfs.File(cfgfile, 'w')
                 f.write(value.__str__())
                 f.close()
@@ -56,7 +45,7 @@ def writeConfig(cfile, value):
                 xbmcvfs.delete(cfglockfile)
 
 def langSettings(config_id):
-    from .common import Globals
+    from .common import Globals, Settings
     _g = Globals()
     supported_langs = ['all', 'ar', 'bg', 'ca', 'cmn', 'cs', 'da', 'de', 'en', 'es', 'et', 'fi', 'fr', 'he', 'hi', 'hr', 'hu', 'is', 'it', 'ja',
                        'ko', 'lt', 'lv', 'nb', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'sl', 'sr', 'sv', 'ta', 'te', 'th', 'tr', 'uk', 'vi', 'yue']
@@ -72,4 +61,4 @@ def langSettings(config_id):
             sel.remove(0)
         langs = ','.join([supported_langs[x] for x in sel])
         writeConfig(config_id, langs)
-        _g.addon.setSetting(config_id, langs)
+        setattr(Settings(), config_id, langs)
