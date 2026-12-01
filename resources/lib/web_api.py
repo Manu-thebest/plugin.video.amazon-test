@@ -686,8 +686,8 @@ class PrimeVideo(Singleton):
         if not export:
             # Set sort method and view
             # leave folderType if its a single content list or use the most common foldertype for mixed content, except episodes or seasons (it will break sorting)
-            folderType = folderType if 2 > len(set(folderTypeList)) else \
-            sorted([(folderTypeList.count(x), x) for x in set(folderTypeList) if x not in [3, 4]], reverse=True)[0][1]
+            _candidates = sorted([(folderTypeList.count(x), x) for x in set(folderTypeList) if x not in [3, 4]], reverse=True)
+            folderType = folderType if 2 > len(set(folderTypeList)) else (_candidates[0][1] if _candidates else 0)
             # https://codedocs.xyz/xbmc/xbmc/group__python__xbmcplugin.html#ga85b3bff796fd644fb28f87b136025f40
             xbmcplugin.addSortMethod(self._g.pluginhandle, [
                 xbmcplugin.SORT_METHOD_NONE,  # Root
@@ -706,7 +706,17 @@ class PrimeVideo(Singleton):
 
     def Search(self, searchString):
         """ Provide search functionality for PrimeVideo """
-        self._catalog['search'] = OrderedDict([('lazyLoadURL', self._catalog['root']['Search']['endpoint'].format(searchString))])
+        # The catalog root may be empty when the add-on is invoked directly (e.g. from SmartLibrary)
+        # in a fresh process, so make sure it is built before using the Search endpoint.
+        if not self._catalog or 'root' not in self._catalog:
+            if not self.BuildRoot():
+                Log('Search aborted: unable to build the root catalog', Log.ERROR)
+                return
+        searchEndpoint = (self._catalog.get('root') or {}).get('Search', {}).get('endpoint')
+        if not searchEndpoint:
+            Log('Search aborted: no search endpoint in catalog', Log.ERROR)
+            return
+        self._catalog['search'] = OrderedDict([('lazyLoadURL', searchEndpoint.format(searchString))])
         self.Browse('search', True)
 
     def Refresh(self, path, bRefreshVideodata=True, busy=True):
