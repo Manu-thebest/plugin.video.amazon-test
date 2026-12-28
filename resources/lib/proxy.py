@@ -43,6 +43,7 @@ _ALLOWED_HOST_SUFFIXES = (
     '.primevideo.com',
     '.aiv-cdn.net',
     '.pv-cdn.net',
+    '.fastly-edge.com',
     '.cloudfront.net',
     '.akamaihd.net',
     '.akamaized.net',
