@@ -148,7 +148,9 @@ class PrimeVideo(Singleton):
                     except: pass
 
             if nodeName not in node:
-                self._g.dialog.notification('Catalog error', 'Catalog path not available…', xbmcgui.NOTIFICATION_ERROR)
+                # parche: ruta caducada (enlaces viejos guardados en Smart Library, favoritos, widgets...).
+                # Antes salia un aviso de error en pantalla cada vez que se abria; ahora solo va al log.
+                Log('Ruta del catalogo no disponible: %s' % '/'.join(pathList), Log.WARNING)
                 return None, None
             elif ('lazyLoadURL' in node[nodeName]) or ('lazyLoadData' in node[nodeName]):
                 self._LazyLoad(node[nodeName], pathList[0:1 + i])
@@ -492,6 +494,7 @@ class PrimeVideo(Singleton):
         if 1 > len(nodeKeys):
             node, breadcrumb = self._TraverseCatalog(path)
             if None is node:
+                xbmcplugin.endOfDirectory(self._g.pluginhandle, succeeded=True, cacheToDisc=False)
                 return
 
             # parche-manu-videodata-ttl: las fichas caducan, se repreguntan a Amazon
@@ -506,6 +509,7 @@ class PrimeVideo(Singleton):
                         self.Refresh(path, busy=False)
                         node, breadcrumb = self._TraverseCatalog(path)
                         if None is node:
+                            xbmcplugin.endOfDirectory(self._g.pluginhandle, succeeded=True, cacheToDisc=False)
                             return
             except Exception as _e:
                 Log('Auto-refresh no aplicado (%s): %s' % (_k, _e), Log.WARNING)
